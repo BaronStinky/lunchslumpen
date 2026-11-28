@@ -1,5 +1,5 @@
 import { distanceMeters } from './picker';
-import type { Restaurant } from './storage';
+import type { OpeningPeriod, Restaurant } from './storage';
 
 const ENDPOINT = 'https://places.googleapis.com/v1/places:searchNearby';
 const FIELD_MASK = [
@@ -9,6 +9,10 @@ const FIELD_MASK = [
   'places.primaryTypeDisplayName',
   'places.websiteUri',
   'places.businessStatus',
+  'places.primaryType',
+  'places.types',
+  'places.regularOpeningHours',
+  'places.servesLunch',
 ].join(',');
 const TIMEOUT_MS = 10_000;
 const METERS_PER_DEGREE_LAT = 111_320;
@@ -28,6 +32,10 @@ interface Place {
   primaryTypeDisplayName?: { text: string };
   websiteUri?: string;
   businessStatus?: string;
+  primaryType?: string;
+  types?: string[];
+  regularOpeningHours?: { periods?: OpeningPeriod[] };
+  servesLunch?: boolean;
 }
 
 interface Circle {
@@ -127,5 +135,10 @@ function toRestaurant(place: Place): Restaurant | null {
     lon: loc.longitude,
     cuisine: place.primaryTypeDisplayName?.text,
     website: place.websiteUri,
+    primaryType: place.primaryType,
+    types: place.types,
+    // Bara periods sparas – resten av regularOpeningHours behövs inte och tar plats i cachen.
+    periods: place.regularOpeningHours?.periods?.map(({ open, close }) => ({ open, close })),
+    servesLunch: place.servesLunch,
   };
 }

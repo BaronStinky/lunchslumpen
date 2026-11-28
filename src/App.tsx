@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { CUISINE_GROUPS, isOpenFor, passesCuisine, passesLunch } from './filters';
 import { fetchRestaurants, MissingApiKeyError } from './places';
 import {
   averageScore,
@@ -14,6 +15,7 @@ import {
   loadCache,
   save,
   saveCache,
+  type CuisineGroup,
   type Restaurant,
   type State,
 } from './storage';
@@ -43,6 +45,8 @@ const CACHE_MAX_DISTANCE_M = 300;
 const ACCURACY_WARN_M = 100;
 /** Sämre GPS-noggrannhet än så här sparas inte i cachen – listan kan vara från fel plats. */
 const ACCURACY_NO_CACHE_M = 300;
+/** Ställen som stänger inom så här många minuter räknas som stängda. */
+const CLOSING_MARGIN_MIN = 45;
 
 export default function App() {
   const [state, setState] = useState<State>(load);
@@ -138,20 +142,36 @@ export default function App() {
     rollFrom(inRange, origin, staleSince);
   }
 
+  /** Filtren tillämpas här med aktuell tid, både vid första slumpningen och vid "Slumpa om". */
   function rollFrom(pool: Restaurant[], origin: Coords, staleSince?: string) {
-    const pick = pickRandom(pool, state);
+    const now = new Date();
+    const { avoidCuisines, radiusMeters } = state.settings;
+    const fail = (message: string) => setPhase({ kind: 'error', message });
+    const matching = avoidCuisines.length > 0 ? ' som matchar filtret' : '';
+
+    if (pool.length === 0) return fail(`Inga restauranger inom ${radiusMeters} m.`);
+    const byCuisine = pool.filter((r) => passesCuisine(r, avoidCuisines));
+    if (byCuisine.length === 0) return fail('Inga ställen som matchar filtret. Undvik färre kök.');
+    const open = byCuisine.filter((r) => isOpenFor(r, now, CLOSING_MARGIN_MIN));
+    if (open.length === 0) return fail(`Inga öppna ställen${matching} just nu.`);
+    const lunch = open.filter(passesLunch);
+    if (lunch.length === 0) return fail(`Inga öppna lunchställen${matching} just nu.`);
+
+    const pick = pickRandom(lunch, state, now);
     if (!pick) {
-      const n = pool.length;
-      setPhase({
-        kind: 'error',
-        message:
-          n === 0
-            ? `Inga restauranger inom ${state.settings.radiusMeters} m.`
-            : `Alla ${n} restauranger inom radien vilar eller är bannade just nu. Öka radien eller vänta.`,
-      });
-      return;
+      return fail(
+        `Alla ${lunch.length} öppna ställen${matching} vilar eller är bannade just nu. Öka radien eller vänta.`,
+      );
     }
     setPhase({ kind: 'candidate', restaurant: pick, pool, origin, staleSince });
+  }
+
+  function toggleAvoid(group: CuisineGroup) {
+    const current = state.settings.avoidCuisines;
+    updateSetting(
+      'avoidCuisines',
+      current.includes(group) ? current.filter((g) => g !== group) : [...current, group],
+    );
   }
 
   function accept(r: Restaurant, origin: Coords) {
@@ -318,6 +338,25 @@ export default function App() {
             ))}
           </select>
         </label>
+      </section>
+
+      <section className="avoid">
+        <p className="avoid-label">Undvik</p>
+        <div className="chips">
+          {CUISINE_GROUPS.map((g) => {
+            const on = state.settings.avoidCuisines.includes(g.id);
+            return (
+              <button
+                key={g.id}
+                className={on ? 'chip on' : 'chip'}
+                aria-pressed={on}
+                onClick={() => toggleAvoid(g.id)}
+              >
+                {g.label}
+              </button>
+            );
+          })}
+        </div>
       </section>
 
       {history.length > 0 && (

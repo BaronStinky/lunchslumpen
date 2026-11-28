@@ -5,7 +5,26 @@ export interface Restaurant {
   lon: number;
   cuisine?: string;
   website?: string;
+  primaryType?: string; // Google-typ, t.ex. "pizza_restaurant"
+  types?: string[];
+  periods?: OpeningPeriod[]; // regularOpeningHours.periods; saknas = okända öppettider
+  servesLunch?: boolean;
 }
+
+/** En öppetperiod från Google Places. day: 0 = söndag. Saknas close är det öppet dygnet runt. */
+export interface OpeningPeriod {
+  open: { day: number; hour?: number; minute?: number };
+  close?: { day: number; hour?: number; minute?: number };
+}
+
+export type CuisineGroup =
+  | 'pizza'
+  | 'burger'
+  | 'asian'
+  | 'indian'
+  | 'middleEastern'
+  | 'italian'
+  | 'mexican';
 
 /** Vald restaurang som väntar på betyg. Avståndet sparas eftersom positionen inte gör det. */
 export interface Pending extends Restaurant {
@@ -28,6 +47,7 @@ export interface Settings {
   restDays: number;
   banDays: number;
   banThreshold: number; // snittbetyg <= detta → bannad
+  avoidCuisines: CuisineGroup[]; // "Undvik"-filtret
 }
 
 export interface State {
@@ -50,13 +70,14 @@ export interface RestaurantCache {
 const KEY = 'lunchslumpen';
 export const KNOWN_KEY = 'lunchslumpen.known';
 const CACHE_KEY = 'lunchslumpen.cache';
-const CACHE_VERSION = 3; // 3 = Google Places utan hotell. Höj när formatet, källan eller filtret ändras.
+const CACHE_VERSION = 4; // 4 = typer, öppettider och servesLunch. Höj när formatet, källan eller filtret ändras.
 
 export const defaultSettings: Settings = {
   radiusMeters: 1000,
   restDays: 30,
   banDays: 180,
   banThreshold: 2,
+  avoidCuisines: [],
 };
 
 export function emptyState(): State {
