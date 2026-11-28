@@ -34,10 +34,15 @@ type Phase =
 interface Coords {
   lat: number;
   lon: number;
+  accuracy?: number; // meter, bara för GPS-positioner
 }
 
 const CACHE_MAX_AGE_MS = 7 * 86_400_000;
 const CACHE_MAX_DISTANCE_M = 300;
+/** Sämre GPS-noggrannhet än så här visas som "Osäker position". */
+const ACCURACY_WARN_M = 100;
+/** Sämre GPS-noggrannhet än så här sparas inte i cachen – listan kan vara från fel plats. */
+const ACCURACY_NO_CACHE_M = 300;
 
 export default function App() {
   const [state, setState] = useState<State>(load);
@@ -95,7 +100,9 @@ export default function App() {
       try {
         pool = await fetchRestaurants(origin.lat, origin.lon, radius);
         // Tomma svar sparas inte – annars skulle "inga restauranger" fastna i en vecka.
-        if (pool.length > 0) {
+        // Inte heller svar från en grov position, som annars kunde ge fel område i en vecka.
+        const precise = origin.accuracy === undefined || origin.accuracy <= ACCURACY_NO_CACHE_M;
+        if (pool.length > 0 && precise) {
           saveCache({
             lat: origin.lat,
             lon: origin.lon,
@@ -124,7 +131,11 @@ export default function App() {
     }
 
     setKnown((k) => ({ ...k, ...Object.fromEntries(pool.map((r) => [r.id, r])) }));
-    rollFrom(pool, origin, staleSince);
+    // En cache kan vara hämtad upp till CACHE_MAX_DISTANCE_M bort, så radien räknas om härifrån.
+    const inRange = pool.filter(
+      (r) => distanceMeters(origin.lat, origin.lon, r.lat, r.lon) <= radius,
+    );
+    rollFrom(inRange, origin, staleSince);
   }
 
   function rollFrom(pool: Restaurant[], origin: Coords, staleSince?: string) {
@@ -197,6 +208,8 @@ export default function App() {
 
   function updateSetting<K extends keyof State['settings']>(key: K, value: State['settings'][K]) {
     setState((s) => ({ ...s, settings: { ...s.settings, [key]: value } }));
+    // Ett visat förslag bygger på den gamla radien – "Slumpa om" får inte fortsätta i den listan.
+    if (key === 'radiusMeters') setPhase({ kind: 'idle' });
   }
 
   const history = useMemo(() => {
@@ -370,6 +383,9 @@ function Candidate({
       </div>
       <Links restaurant={r} />
       <p className="muted small">{poolSize} restauranger i området</p>
+      {origin.accuracy !== undefined && origin.accuracy > ACCURACY_WARN_M && (
+        <p className="muted small">Osäker position (±{Math.round(origin.accuracy)} m)</p>
+      )}
       {staleSince && (
         <p className="muted small">
           Använder sparad lista från{' '}
@@ -405,9 +421,15 @@ function getPosition(): Promise<Coords> {
   return new Promise((resolve, reject) => {
     if (!navigator.geolocation) return reject(new Error('no geolocation'));
     navigator.geolocation.getCurrentPosition(
-      (pos) => resolve({ lat: pos.coords.latitude, lon: pos.coords.longitude }),
+      (pos) =>
+        resolve({
+          lat: pos.coords.latitude,
+          lon: pos.coords.longitude,
+          accuracy: pos.coords.accuracy,
+        }),
       reject,
-      { enableHighAccuracy: true, timeout: 10_000, maximumAge: 60_000 },
+      // maximumAge 0: en sparad position kan vara en grov nätverksposition från tidigare.
+      { enableHighAccuracy: true, timeout: 10_000, maximumAge: 0 },
     );
   });
 }
