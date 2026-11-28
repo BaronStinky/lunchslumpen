@@ -254,3 +254,43 @@ button.chip.on {
   color: #fff;
   text-decoration: line-through;
 }
+
+.chosen {
+  margin: 14px 0 0;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.map-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2000; /* över Leaflets kontroller (z-index upp till 1000) */
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+
+.map-loading {
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+
+.map {
+  flex: 1;
+  width: 100%;
+}
+
+.map-bar {
+  background: var(--card);
+  border-top: 1px solid var(--border);
+  padding: 12px 16px calc(16px + env(safe-area-inset-bottom));
+}
+
+.map-bar .actions {
+  margin: 8px 0 0;
+}
+
+.map-bar button {
+  min-height: 52px;
+}

@@ -26,6 +26,11 @@ export type CuisineGroup =
   | 'italian'
   | 'mexican';
 
+export interface LatLon {
+  lat: number;
+  lon: number;
+}
+
 /** Vald restaurang som väntar på betyg. Avståndet sparas eftersom positionen inte gör det. */
 export interface Pending extends Restaurant {
   distance?: number; // meter från där valet gjordes
@@ -48,6 +53,7 @@ export interface Settings {
   banDays: number;
   banThreshold: number; // snittbetyg <= detta → bannad
   avoidCuisines: CuisineGroup[]; // "Undvik"-filtret
+  searchLocation: LatLon | null; // vald plats på kartan; null = GPS
 }
 
 export interface State {
@@ -57,9 +63,8 @@ export interface State {
   settings: Settings;
 }
 
-/** Senaste lyckade hämtningen, så appen funkar när Google Places inte svarar. */
+/** En lyckad hämtning för en plats, så appen funkar när Google Places inte svarar. */
 export interface RestaurantCache {
-  version: number; // cacher med annan version (t.ex. från en tidigare källa) ignoreras
   lat: number;
   lon: number;
   radius: number;
@@ -70,7 +75,8 @@ export interface RestaurantCache {
 const KEY = 'lunchslumpen';
 export const KNOWN_KEY = 'lunchslumpen.known';
 const CACHE_KEY = 'lunchslumpen.cache';
-const CACHE_VERSION = 4; // 4 = typer, öppettider och servesLunch. Höj när formatet, källan eller filtret ändras.
+const CACHE_VERSION = 4; // 4 = typer, öppettider, servesLunch och flera platser. Höj när formatet, källan eller filtret ändras.
+const MAX_CACHE_ENTRIES = 5;
 
 export const defaultSettings: Settings = {
   radiusMeters: 1000,
@@ -78,6 +84,7 @@ export const defaultSettings: Settings = {
   banDays: 180,
   banThreshold: 2,
   avoidCuisines: [],
+  searchLocation: null,
 };
 
 export function emptyState(): State {
@@ -89,11 +96,15 @@ export function load(): State {
     const raw = localStorage.getItem(KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<State>;
+      const settings = { ...defaultSettings, ...(parsed.settings ?? {}) };
       return {
         ratings: parsed.ratings ?? [],
         visits: parsed.visits ?? [],
         pending: parsed.pending ?? null,
-        settings: { ...defaultSettings, ...(parsed.settings ?? {}) },
+        settings: {
+          ...settings,
+          searchLocation: isLatLon(settings.searchLocation) ? settings.searchLocation : null,
+        },
       };
     }
   } catch {
@@ -106,38 +117,56 @@ export function save(state: State): void {
   localStorage.setItem(KEY, JSON.stringify(state));
 }
 
-export function loadCache(): RestaurantCache | null {
+/** Alla användbara cachade listor (rätt version och format), nyast först. */
+export function loadCache(): RestaurantCache[] {
   try {
     const raw = localStorage.getItem(CACHE_KEY);
-    if (!raw) return null;
-    const c = JSON.parse(raw) as RestaurantCache;
-    if (
-      c.version !== CACHE_VERSION ||
-      typeof c.lat !== 'number' ||
-      typeof c.lon !== 'number' ||
-      typeof c.radius !== 'number' ||
-      typeof c.fetchedAt !== 'string' ||
-      !Array.isArray(c.restaurants)
-    ) {
-      return null;
+    if (!raw) return [];
+    const c = JSON.parse(raw) as { version?: number; entries?: unknown };
+    if (c.version !== CACHE_VERSION || !Array.isArray(c.entries)) return [];
+    return (c.entries as RestaurantCache[]).filter(
+      (e) =>
+        typeof e?.lat === 'number' &&
+        typeof e.lon === 'number' &&
+        typeof e.radius === 'number' &&
+        typeof e.fetchedAt === 'string' &&
+        Array.isArray(e.restaurants),
+    );
+  } catch {
+    return []; // korrupt cache → behandla som saknad
+  }
+}
+
+/**
+ * Sparar en lista. Listor som `replaces` godkänner (samma plats och radie) tas bort,
+ * och finns fler än MAX_CACHE_ENTRIES försvinner de äldsta.
+ */
+export function saveCache(
+  entry: RestaurantCache,
+  replaces: (existing: RestaurantCache) => boolean,
+): void {
+  const entries = [entry, ...loadCache().filter((e) => !replaces(e))]
+    .sort((a, b) => b.fetchedAt.localeCompare(a.fetchedAt))
+    .slice(0, MAX_CACHE_ENTRIES);
+  // Är localStorage fullt släpps de äldsta listorna tills det får plats.
+  while (entries.length > 0) {
+    try {
+      localStorage.setItem(CACHE_KEY, JSON.stringify({ version: CACHE_VERSION, entries }));
+      return;
+    } catch {
+      entries.pop();
     }
-    return c;
-  } catch {
-    return null; // korrupt cache → behandla som saknad
   }
 }
 
-export function saveCache(cache: Omit<RestaurantCache, 'version'>): void {
-  try {
-    localStorage.setItem(CACHE_KEY, JSON.stringify({ version: CACHE_VERSION, ...cache }));
-  } catch {
-    // fullt localStorage → klara oss utan cache
-  }
-}
-
-/** Tömmer all sparad data: state, kända restaurangnamn och restaurangcachen. */
+/** Tömmer all sparad data: state (inkl. sökplats), kända restaurangnamn och restaurangcachen. */
 export function clearAll(): void {
   localStorage.removeItem(KEY);
   localStorage.removeItem(KNOWN_KEY);
   localStorage.removeItem(CACHE_KEY);
+}
+
+function isLatLon(v: unknown): v is LatLon {
+  const p = v as LatLon | null;
+  return !!p && Number.isFinite(p.lat) && Number.isFinite(p.lon);
 }

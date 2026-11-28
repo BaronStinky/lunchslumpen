@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { CUISINE_GROUPS, isOpenFor, passesCuisine, passesLunch } from './filters';
 import { fetchRestaurants, MissingApiKeyError } from './places';
 import {
@@ -16,9 +16,15 @@ import {
   save,
   saveCache,
   type CuisineGroup,
+  type LatLon,
   type Restaurant,
+  type RestaurantCache,
   type State,
 } from './storage';
+
+// Leaflet laddas bara när kartan öppnas.
+const MapPicker = lazy(() => import('./MapPicker'));
+const STOCKHOLM: LatLon = { lat: 59.334, lon: 18.063 };
 
 type Phase =
   | { kind: 'idle' }
@@ -33,11 +39,12 @@ type Phase =
     }
   | { kind: 'error'; message: string };
 
-interface Coords {
-  lat: number;
-  lon: number;
+interface Coords extends LatLon {
   accuracy?: number; // meter, bara för GPS-positioner
 }
+
+/** Kartans läge: stängd, väntar på GPS för att centrera, eller öppen från en startpunkt. */
+type MapState = null | 'locating' | LatLon;
 
 const CACHE_MAX_AGE_MS = 7 * 86_400_000;
 const CACHE_MAX_DISTANCE_M = 300;
@@ -53,6 +60,7 @@ export default function App() {
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
   const [showHistory, setShowHistory] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [map, setMap] = useState<MapState>(null);
 
   useEffect(() => save(state), [state]);
 
@@ -76,24 +84,34 @@ export default function App() {
   }, [confirmClear]);
 
   async function roll() {
-    setPhase({ kind: 'locating' });
+    // En vald plats ersätter GPS helt – då frågar appen inte efter position alls.
     let origin: Coords;
-    try {
-      origin = await getPosition();
-    } catch {
-      setPhase({ kind: 'error', message: 'Kunde inte hämta din position. Tillåt platsåtkomst och försök igen.' });
-      return;
+    const chosen = state.settings.searchLocation;
+    if (chosen) {
+      origin = { lat: chosen.lat, lon: chosen.lon };
+    } else {
+      setPhase({ kind: 'locating' });
+      try {
+        origin = await getPosition();
+      } catch {
+        setPhase({ kind: 'error', message: 'Kunde inte hämta din position. Tillåt platsåtkomst och försök igen.' });
+        return;
+      }
     }
 
-    // En cache duger om den hämtades nära härifrån med samma radie.
+    // En cache duger om den hämtades nära härifrån med samma radie. Den närmaste vinner.
     const radius = state.settings.radiusMeters;
-    const cached = loadCache();
+    const sameArea = (c: RestaurantCache) =>
+      c.radius === radius &&
+      distanceMeters(c.lat, c.lon, origin.lat, origin.lon) <= CACHE_MAX_DISTANCE_M;
     const cache =
-      cached &&
-      cached.radius === radius &&
-      distanceMeters(cached.lat, cached.lon, origin.lat, origin.lon) <= CACHE_MAX_DISTANCE_M
-        ? cached
-        : null;
+      loadCache()
+        .filter(sameArea)
+        .sort(
+          (a, b) =>
+            distanceMeters(a.lat, a.lon, origin.lat, origin.lon) -
+            distanceMeters(b.lat, b.lon, origin.lat, origin.lon),
+        )[0] ?? null;
 
     let pool: Restaurant[];
     let staleSince: string | undefined;
@@ -107,13 +125,16 @@ export default function App() {
         // Inte heller svar från en grov position, som annars kunde ge fel område i en vecka.
         const precise = origin.accuracy === undefined || origin.accuracy <= ACCURACY_NO_CACHE_M;
         if (pool.length > 0 && precise) {
-          saveCache({
-            lat: origin.lat,
-            lon: origin.lon,
-            radius,
-            fetchedAt: new Date().toISOString(),
-            restaurants: pool,
-          });
+          saveCache(
+            {
+              lat: origin.lat,
+              lon: origin.lon,
+              radius,
+              fetchedAt: new Date().toISOString(),
+              restaurants: pool,
+            },
+            sameArea, // ersätter listan för samma område i stället för att lägga till en till
+          );
         }
       } catch (e) {
         if (e instanceof MissingApiKeyError) {
@@ -224,12 +245,31 @@ export default function App() {
     setPhase({ kind: 'idle' });
     setShowHistory(false);
     setConfirmClear(false);
+    setMap(null);
   }
 
   function updateSetting<K extends keyof State['settings']>(key: K, value: State['settings'][K]) {
     setState((s) => ({ ...s, settings: { ...s.settings, [key]: value } }));
-    // Ett visat förslag bygger på den gamla radien – "Slumpa om" får inte fortsätta i den listan.
-    if (key === 'radiusMeters') setPhase({ kind: 'idle' });
+    // Ett visat förslag bygger på den gamla radien/platsen – "Slumpa om" får inte fortsätta i den listan.
+    if (key === 'radiusMeters' || key === 'searchLocation') setPhase({ kind: 'idle' });
+  }
+
+  /** Centrerar på vald plats, annars GPS, annars Stockholm. */
+  async function openMap() {
+    const chosen = state.settings.searchLocation;
+    if (chosen) return setMap(chosen);
+    setMap('locating');
+    try {
+      const { lat, lon } = await getPosition();
+      setMap((m) => (m === 'locating' ? { lat, lon } : m));
+    } catch {
+      setMap((m) => (m === 'locating' ? STOCKHOLM : m));
+    }
+  }
+
+  function chooseLocation(location: LatLon) {
+    updateSetting('searchLocation', location);
+    setMap(null);
   }
 
   const history = useMemo(() => {
@@ -305,10 +345,45 @@ export default function App() {
                 ? 'Letar restauranger…'
                 : 'Var ska vi käka?'}
           </button>
-          <p className="muted">
-            Inom {state.settings.radiusMeters} m från där du står.
-          </p>
+          {state.settings.searchLocation ? (
+            <>
+              <p className="chosen">📍 Söker från vald plats</p>
+              <p className="muted">Inom {state.settings.radiusMeters} m från platsen.</p>
+              <button className="link" onClick={() => updateSetting('searchLocation', null)}>
+                Använd min position
+              </button>
+              {' · '}
+            </>
+          ) : (
+            <p className="muted">Inom {state.settings.radiusMeters} m från där du står.</p>
+          )}
+          <button className="link" onClick={openMap}>
+            Välj på karta
+          </button>
         </section>
+      )}
+
+      {map === 'locating' && (
+        <div className="map-overlay map-loading">
+          <p className="muted">Hämtar position…</p>
+          <button onClick={() => setMap(null)}>Avbryt</button>
+        </div>
+      )}
+      {map && map !== 'locating' && (
+        <Suspense
+          fallback={
+            <div className="map-overlay map-loading">
+              <p className="muted">Laddar karta…</p>
+            </div>
+          }
+        >
+          <MapPicker
+            start={map}
+            radius={state.settings.radiusMeters}
+            onConfirm={chooseLocation}
+            onCancel={() => setMap(null)}
+          />
+        </Suspense>
       )}
 
       <section className="settings">
