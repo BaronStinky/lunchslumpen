@@ -294,3 +294,23 @@ button.chip.on {
 .map-bar button {
   min-height: 52px;
 }
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: -6px 0 20px;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+.check input {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--accent);
+}
+
+.weather {
+  margin: 8px 0 0;
+  font-weight: 600;
+}

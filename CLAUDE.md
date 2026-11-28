@@ -13,13 +13,14 @@ Liten PWA som slumpar fram var man ska äta lunch. Byggd för Jesper själv till
    - **Undvik** (`settings.avoidCuisines`): knappar för Pizza, Hamburgare, Asiatiskt, Indiskt, Mellanöstern/kebab, Italienskt, Mexikanskt. Grupperna mappas mot Google-typer i `CUISINE_GROUPS` i `src/filters.ts`. Huvudtypen (`primaryType`) avgör om den hör till en grupp; annars avgör övriga `types`. Ställen utan känd köktyp släpps alltid igenom.
    - **Öppet:** räknas lokalt från `regularOpeningHours.periods` i Europe/Stockholm (inte `openNow`, som blir inaktuellt i cachen). Stängt nu eller stänger inom 45 min (`CLOSING_MARGIN_MIN`) → utesluten. Hanterar över midnatt, sammanhängande perioder och dygnet runt (period utan `close`). Utan öppettider → släpps igenom.
    - **Lunch:** bara `servesLunch === false` utesluts.
+   - **Nära vid dåligt väder** (`settings.badWeatherNearby`, kryssruta, av som standard): vädret hämtas från Open-Meteo (`current=weather_code,wind_speed_10m,temperature_2m`, `wind_speed_unit=ms`, ingen nyckel) för sökplatsen, bara när inställningen är på. Cachas i minnet i 15 min för platser inom 1 km (`src/weather.ts`). Dåligt = weather_code 61–67, 71–77, 80–82, 85–86, 95–99 (inte duggregn 51–57), vind > 10 m/s eller under −10 °C. Då slumpas, efter alla andra filter inklusive vila/bannad, bara bland de 5 närmaste (`BAD_WEATHER_NEAREST`), och kortet visar t.ex. "❄️ Snöar – väljer bland de närmaste". Gäller även "Slumpa om". Fallerar väderanropet slumpas som vanligt utan fel.
 5. "Rensa all data" längst ned (två tryck inom 3 s) tömmer alla localStorage-nycklar och nollställer state, inklusive vald sökplats.
 
 ## Regler (ändra inte utan att fråga)
 
 - **Vila:** besökt restaurang kan inte slumpas igen förrän `restDays` (standard 30) dagar gått sedan senaste besök. Bara "Vi går hit" startar vilan, inte "Slumpa om".
 - **Bannad:** snittbetyg ≤ `banThreshold` (standard 2) → utesluten i `banDays` (standard 180) dagar räknat från senaste betyget. Därefter valbar igen. Gäller både bannad och vila visar historiken "bannad".
-- Konstanterna ligger i `defaultSettings` i `src/storage.ts`. Radie och vila kan ändras i UI:t.
+- Konstanterna ligger i `defaultSettings` i `src/storage.ts`. Radie, vila, Undvik och "Nära vid dåligt väder" kan ändras i UI:t.
 
 ## Stack
 
@@ -41,6 +42,7 @@ Liten PWA som slumpar fram var man ska äta lunch. Byggd för Jesper själv till
 - `src/picker.ts` – urvalslogik: vila, bannad, slumpning, avstånd.
 - `src/filters.ts` – köksgrupper, öppettider (Europe/Stockholm) och lunchfilter.
 - `src/MapPicker.tsx` – kartan för att välja sökplats (lazy-loadad).
+- `src/weather.ts` – Open-Meteo-klient och bedömning av dåligt väder.
 - `src/places.ts` – Google Places-klient: rutnät av cirklar, sammanslagning, filtrering, mappning till `Restaurant`.
 - `src/storage.ts` – typer, defaults, load/save för state och cache, rensa all data.
 - `src/vite-env.d.ts` – typ för `VITE_GOOGLE_PLACES_KEY`.

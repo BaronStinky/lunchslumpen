@@ -54,6 +54,7 @@ export interface Settings {
   banThreshold: number; // snittbetyg <= detta → bannad
   avoidCuisines: CuisineGroup[]; // "Undvik"-filtret
   searchLocation: LatLon | null; // vald plats på kartan; null = GPS
+  badWeatherNearby: boolean; // "Nära vid dåligt väder"
 }
 
 export interface State {
@@ -85,6 +86,7 @@ export const defaultSettings: Settings = {
   banThreshold: 2,
   avoidCuisines: [],
   searchLocation: null,
+  badWeatherNearby: false,
 };
 
 export function emptyState(): State {

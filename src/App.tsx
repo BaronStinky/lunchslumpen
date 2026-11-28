@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { CUISINE_GROUPS, isOpenFor, passesCuisine, passesLunch } from './filters';
 import { fetchRestaurants, MissingApiKeyError } from './places';
+import { badWeatherReason } from './weather';
 import {
   averageScore,
   distanceMeters,
@@ -36,6 +37,7 @@ type Phase =
       pool: Restaurant[];
       origin: Coords;
       staleSince?: string; // satt när hämtningen föll och vi använder en gammal cache
+      weatherNote?: string; // satt när dåligt väder begränsade urvalet
     }
   | { kind: 'error'; message: string };
 
@@ -54,6 +56,8 @@ const ACCURACY_WARN_M = 100;
 const ACCURACY_NO_CACHE_M = 300;
 /** Ställen som stänger inom så här många minuter räknas som stängda. */
 const CLOSING_MARGIN_MIN = 45;
+/** Vid dåligt väder slumpas bara bland så här många av de närmaste. */
+const BAD_WEATHER_NEAREST = 5;
 
 export default function App() {
   const [state, setState] = useState<State>(load);
@@ -98,6 +102,9 @@ export default function App() {
         return;
       }
     }
+
+    // Vädret hämtas parallellt med restaurangerna.
+    const weather = weatherFor(origin);
 
     // En cache duger om den hämtades nära härifrån med samma radie. Den närmaste vinner.
     const radius = state.settings.radiusMeters;
@@ -160,11 +167,26 @@ export default function App() {
     const inRange = pool.filter(
       (r) => distanceMeters(origin.lat, origin.lon, r.lat, r.lon) <= radius,
     );
-    rollFrom(inRange, origin, staleSince);
+    // Knappen ska vara låst även när listan kom ur cachen och bara vädret återstår.
+    setPhase({ kind: 'searching' });
+    rollFrom(inRange, origin, staleSince, await weather);
   }
 
-  /** Filtren tillämpas här med aktuell tid, både vid första slumpningen och vid "Slumpa om". */
-  function rollFrom(pool: Restaurant[], origin: Coords, staleSince?: string) {
+  /** Dåligt väder vid sökplatsen, eller null. Hämtas bara när inställningen är på. */
+  function weatherFor(origin: LatLon): Promise<string | null> {
+    return state.settings.badWeatherNearby ? badWeatherReason(origin) : Promise.resolve(null);
+  }
+
+  /**
+   * Filtren tillämpas här med aktuell tid, både vid första slumpningen och vid "Slumpa om".
+   * Vid dåligt väder slumpas bara bland de närmaste som finns kvar efter alla andra filter.
+   */
+  function rollFrom(
+    pool: Restaurant[],
+    origin: Coords,
+    staleSince: string | undefined,
+    badWeather: string | null,
+  ) {
     const now = new Date();
     const { avoidCuisines, radiusMeters } = state.settings;
     const fail = (message: string) => setPhase({ kind: 'error', message });
@@ -178,13 +200,26 @@ export default function App() {
     const lunch = open.filter(passesLunch);
     if (lunch.length === 0) return fail(`Inga öppna lunchställen${matching} just nu.`);
 
-    const pick = pickRandom(lunch, state, now);
-    if (!pick) {
+    const eligible = lunch.filter((r) => exclusionReason(r.id, state, now) === null);
+    if (eligible.length === 0) {
       return fail(
         `Alla ${lunch.length} öppna ställen${matching} vilar eller är bannade just nu. Öka radien eller vänta.`,
       );
     }
-    setPhase({ kind: 'candidate', restaurant: pick, pool, origin, staleSince });
+    const dist = (r: Restaurant) => distanceMeters(origin.lat, origin.lon, r.lat, r.lon);
+    const candidates = badWeather
+      ? [...eligible].sort((a, b) => dist(a) - dist(b)).slice(0, BAD_WEATHER_NEAREST)
+      : eligible;
+
+    const pick = pickRandom(candidates, state, now)!; // alla kandidater är redan valbara
+    setPhase({
+      kind: 'candidate',
+      restaurant: pick,
+      pool,
+      origin,
+      staleSince,
+      weatherNote: badWeather ? `${badWeather} – väljer bland de närmaste` : undefined,
+    });
   }
 
   function toggleAvoid(group: CuisineGroup) {
@@ -327,9 +362,12 @@ export default function App() {
           restaurant={phase.restaurant}
           origin={phase.origin}
           onAccept={() => accept(phase.restaurant, phase.origin)}
-          onReroll={() => rollFrom(phase.pool, phase.origin, phase.staleSince)}
+          onReroll={async () =>
+            rollFrom(phase.pool, phase.origin, phase.staleSince, await weatherFor(phase.origin))
+          }
           poolSize={phase.pool.length}
           staleSince={phase.staleSince}
+          weatherNote={phase.weatherNote}
         />
       ) : (
         <section className="card center">
@@ -415,6 +453,15 @@ export default function App() {
         </label>
       </section>
 
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={state.settings.badWeatherNearby}
+          onChange={(e) => updateSetting('badWeatherNearby', e.target.checked)}
+        />
+        Nära vid dåligt väder
+      </label>
+
       <section className="avoid">
         <p className="avoid-label">Undvik</p>
         <div className="chips">
@@ -472,6 +519,7 @@ function Candidate({
   onReroll,
   poolSize,
   staleSince,
+  weatherNote,
 }: {
   restaurant: Restaurant;
   origin: Coords;
@@ -479,6 +527,7 @@ function Candidate({
   onReroll: () => void;
   poolSize: number;
   staleSince?: string;
+  weatherNote?: string;
 }) {
   const dist = Math.round(distanceMeters(origin.lat, origin.lon, r.lat, r.lon));
   return (
@@ -489,6 +538,7 @@ function Candidate({
         {dist} m bort
         {r.cuisine && ` · ${r.cuisine}`}
       </p>
+      {weatherNote && <p className="weather">{weatherNote}</p>}
       <div className="actions">
         <button className="primary" onClick={onAccept}>
           Vi går hit
