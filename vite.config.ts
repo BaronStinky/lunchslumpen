@@ -16,8 +16,8 @@ export default defineConfig({
         lang: 'sv',
         start_url: '/lunchslumpen/',
         scope: '/lunchslumpen/',
-        theme_color: '#d6542b',
-        background_color: '#faf7f2',
+        theme_color: '#FFF4E6',
+        background_color: '#FFF4E6',
         display: 'standalone',
         icons: [
           { src: 'icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any' },

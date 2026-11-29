@@ -54,7 +54,7 @@ export default function MapPicker({
           maxZoom={19}
         />
         <ClickToMove onMove={setPos} />
-        <Circle center={center} radius={radius} pathOptions={{ color: '#d6542b', weight: 2 }} />
+        <Circle center={center} radius={radius} pathOptions={{ color: '#c8412a', weight: 3 }} />
         <Marker
           position={center}
           icon={markerIcon}
@@ -69,11 +69,13 @@ export default function MapPicker({
       </MapContainer>
       <div className="map-bar">
         <p className="muted small">Dra nålen eller tryck på kartan. Cirkeln visar {radius} m.</p>
-        <div className="actions">
-          <button className="primary" onClick={() => onConfirm(pos)}>
+        <div className="button-row">
+          <button className="btn primary" onClick={() => onConfirm(pos)}>
             Använd den här platsen
           </button>
-          <button onClick={onCancel}>Avbryt</button>
+          <button className="btn" onClick={onCancel}>
+            Avbryt
+          </button>
         </div>
       </div>
     </div>

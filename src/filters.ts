@@ -110,6 +110,33 @@ export function isOpenFor(r: Restaurant, now: Date, marginMin: number): boolean 
   // Google: saknas close är stället öppet dygnet runt.
   if (periods.some((p) => !p.close)) return true;
 
+  const t = stockholmWeekMinute(now);
+  return openIntervals(periods).some(([s, e]) => s <= t && t + marginMin <= e);
+}
+
+/**
+ * När stället stänger, för intervallet som pågår nu (Stockholmstid).
+ * 'allDay' om det är öppet dygnet runt, null om öppettider saknas eller det är stängt nu.
+ */
+export function closingTime(
+  r: Restaurant,
+  now: Date,
+): { hour: number; minute: number } | 'allDay' | null {
+  const periods = r.periods;
+  if (!periods || periods.length === 0) return null;
+  if (periods.some((p) => !p.close)) return 'allDay';
+
+  const t = stockholmWeekMinute(now);
+  const current = openIntervals(periods).find(([s, e]) => s <= t && t < e);
+  if (!current) return null;
+  // Hänger intervallen ihop hela veckan runt är det i praktiken dygnet runt.
+  if (current[1] - current[0] >= WEEK_MIN) return 'allDay';
+  const minuteOfDay = ((current[1] % 1440) + 1440) % 1440;
+  return { hour: Math.floor(minuteOfDay / 60), minute: minuteOfDay % 60 };
+}
+
+/** Öppetperioderna som sammanslagna intervall i veckominuter, med kopior en vecka bakåt och framåt. */
+function openIntervals(periods: OpeningPeriod[]): [number, number][] {
   const base: [number, number][] = periods.map((p) => {
     const start = toWeekMinute(p.open);
     let end = toWeekMinute(p.close!);
@@ -132,9 +159,7 @@ export function isOpenFor(r: Restaurant, now: Date, marginMin: number): boolean 
     if (last && s <= last[1] + 1) last[1] = Math.max(last[1], e);
     else merged.push([s, e]);
   }
-
-  const t = stockholmWeekMinute(now);
-  return merged.some(([s, e]) => s <= t && t + marginMin <= e);
+  return merged;
 }
 
 function toWeekMinute(p: OpeningPeriod['open']): number {
