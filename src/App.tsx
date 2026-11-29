@@ -39,7 +39,8 @@ type Phase =
       staleSince?: string; // satt när hämtningen föll och vi använder en gammal cache
       weather?: BadWeather; // satt när dåligt väder begränsade urvalet
     }
-  | { kind: 'error'; message: string };
+  | { kind: 'error'; message: string }
+  | { kind: 'inaccurate'; accuracy: number }; // GPS hittade ingen tillräckligt exakt position
 
 interface Coords extends LatLon {
   accuracy?: number; // meter, bara för GPS-positioner
@@ -50,10 +51,13 @@ type MapState = null | 'locating' | LatLon;
 
 const CACHE_MAX_AGE_MS = 7 * 86_400_000;
 const CACHE_MAX_DISTANCE_M = 300;
-/** Sämre GPS-noggrannhet än så här visas som "Osäker position". */
-const ACCURACY_WARN_M = 100;
-/** Sämre GPS-noggrannhet än så här sparas inte i cachen – listan kan vara från fel plats. */
-const ACCURACY_NO_CACHE_M = 300;
+/**
+ * GPS-positioner med sämre noggrannhet än så här används inte: appen slumpar inte
+ * och sparar aldrig en lista i cachen från en sådan position.
+ */
+const GPS_MAX_ACCURACY_M = 150;
+/** Så länge väntar appen på en tillräckligt exakt GPS-position. */
+const GPS_WAIT_MS = 10_000;
 /** Ställen som stänger inom så här många minuter räknas som stängda. */
 const CLOSING_MARGIN_MIN = 45;
 /** Vid dåligt väder slumpas bara bland så här många av de närmaste. */
@@ -112,8 +116,13 @@ export default function App() {
     } else {
       setPhase({ kind: 'locating' });
       try {
-        origin = await getPosition();
-      } catch {
+        origin = await getAccuratePosition();
+      } catch (e) {
+        // För grov position: slumpa inte, en lista härifrån kan vara från fel område.
+        if (e instanceof InaccuratePositionError) {
+          setPhase({ kind: 'inaccurate', accuracy: e.accuracy });
+          return;
+        }
         setPhase({ kind: 'error', message: 'Kunde inte hämta din position. Tillåt platsåtkomst och försök igen.' });
         return;
       }
@@ -146,7 +155,7 @@ export default function App() {
         pool = await fetchRestaurants(origin.lat, origin.lon, radius);
         // Tomma svar sparas inte – annars skulle "inga restauranger" fastna i en vecka.
         // Inte heller svar från en grov position, som annars kunde ge fel område i en vecka.
-        const precise = origin.accuracy === undefined || origin.accuracy <= ACCURACY_NO_CACHE_M;
+        const precise = origin.accuracy === undefined || origin.accuracy <= GPS_MAX_ACCURACY_M;
         if (pool.length > 0 && precise) {
           saveCache(
             {
@@ -453,13 +462,27 @@ export default function App() {
               {phase.message}
             </div>
           )}
+          {phase.kind === 'inaccurate' && (
+            <div className="card error-card inaccurate-card" role="alert">
+              <p>Vi hittar inte din position exakt (±{Math.round(phase.accuracy)} m).</p>
+              <div className="button-row">
+                <button className="btn primary" onClick={roll}>
+                  Försök igen
+                </button>
+                <button className="btn" onClick={openMap}>
+                  Välj på karta
+                </button>
+              </div>
+              <p className="muted small">Tips: tillåt exakt plats för sidan i webbläsaren.</p>
+            </div>
+          )}
           <button className="roll-btn" onClick={roll} disabled={busy}>
             <Icon name="dice" size={56} />
             <span>Slumpa!</span>
           </button>
           <p className="status" aria-live="polite">
             {phase.kind === 'locating'
-              ? 'Hämtar position…'
+              ? 'Söker din position…'
               : phase.kind === 'searching'
                 ? 'Letar restauranger…'
                 : ''}
@@ -751,9 +774,6 @@ function Candidate({
 
       <div className="result-notes">
         <p className="muted small">{poolSize} restauranger i området</p>
-        {origin.accuracy !== undefined && origin.accuracy > ACCURACY_WARN_M && (
-          <p className="muted small">Osäker position (±{Math.round(origin.accuracy)} m)</p>
-        )}
         {staleSince && (
           <p className="muted small">
             Använder sparad lista från{' '}
@@ -947,6 +967,59 @@ function relativeDay(iso: string): string {
   return `${days} dagar sedan`;
 }
 
+/** Ingen GPS-position inom GPS_MAX_ACCURACY_M kom i tid. `accuracy` är den bästa vi såg. */
+class InaccuratePositionError extends Error {
+  readonly accuracy: number;
+  constructor(accuracy: number) {
+    super('inaccurate position');
+    this.accuracy = accuracy;
+  }
+}
+
+/**
+ * Bevakar positionen i upp till GPS_WAIT_MS och tar den första med noggrannhet
+ * inom GPS_MAX_ACCURACY_M. Bevakningen avbryts så fort en sådan kommer.
+ * Kom bara grövre positioner: InaccuratePositionError. Kom ingen alls, eller nekas
+ * platsåtkomst (avbryts direkt): vanligt fel.
+ */
+function getAccuratePosition(): Promise<Coords> {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) return reject(new Error('no geolocation'));
+    let best: number | null = null;
+    let watchId: number | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stop = () => {
+      if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+      clearTimeout(timer);
+    };
+    timer = setTimeout(() => {
+      stop();
+      reject(best !== null ? new InaccuratePositionError(best) : new Error('no position'));
+    }, GPS_WAIT_MS);
+    watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        const { latitude, longitude, accuracy } = pos.coords;
+        if (accuracy <= GPS_MAX_ACCURACY_M) {
+          stop();
+          resolve({ lat: latitude, lon: longitude, accuracy });
+        } else if (best === null || accuracy < best) {
+          best = accuracy;
+        }
+      },
+      (err) => {
+        // Nekad åtkomst blir inte bättre av att vänta. Andra fel: fortsätt tills tiden gått.
+        if (err.code === err.PERMISSION_DENIED) {
+          stop();
+          reject(err);
+        }
+      },
+      // maximumAge 0: en sparad position kan vara en grov nätverksposition från tidigare.
+      { enableHighAccuracy: true, maximumAge: 0 },
+    );
+  });
+}
+
+/** Enstaka position, bara för att centrera kartan. Ingen noggrannhetsgräns. */
 function getPosition(): Promise<Coords> {
   return new Promise((resolve, reject) => {
     if (!navigator.geolocation) return reject(new Error('no geolocation'));
